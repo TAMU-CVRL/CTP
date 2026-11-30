@@ -305,7 +305,7 @@ could cite our paper using the BibTeX entry below.
 
 ```bibtex
 @misc{tao2026ctp,
-  title         = {Toward Unified Multimodal Representation Learning for Autonomous Driving},
+  title         = {Toward Unified Multimodal Representation Learning: Contrastive Alignment of Text, Image, and Point Cloud},
   author        = {Ximeng Tao and Dimitar Filev and Gaurav Pandey},
   year          = {2026},
   eprint        = {2603.07874},
