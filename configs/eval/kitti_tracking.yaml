@@ -1,0 +1,24 @@
+Dataset:
+  type: kitti_tracking
+  asset_root: ${CTP_DATA_ROOT}/sweeps/kitti_tracking_triplets
+  val_data_path: ${CTP_DATA_ROOT}/sweeps/kitti_tracking_triplets/kitti_tracking_triplet_val.jsonl
+  coordinate_mode: center
+  num_points: all
+Eval:
+  seed: 42
+  batch_size: 32
+  nuscenes_legacy10: false
+  filter_gt_to_classes: false
+  class_text: {}
+  name: kitti_tracking_external
+  classes:
+  - Car
+  - Van
+  - Truck
+  - Pedestrian
+  - Person
+  - Cyclist
+  - Tram
+  - Misc
+  class_prompt: This is a {}
+  fusion_weight: 0.5

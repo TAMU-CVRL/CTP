@@ -3,8 +3,7 @@ import yaml
 import torch
 import torch.nn as nn
 from models.clip.model import CLIP
-from models.pointnet2.pointnet2_encoder import PointNet2Encoder
-# from models.PTv3.ptv3_encoder import PTv3Encoder
+from models.point_encoders import pc_backbone
 from tqdm import tqdm
 
 from transformers import (
@@ -88,8 +87,13 @@ def build_clip_model(name: str):
     )
     return model
       
-def get_clip_encoders(name: str):
-    model = build_clip_model(name)
+def get_clip_encoders(name: str, pretrained=False):
+    if pretrained:
+        import clip
+        model, _ = clip.load(name, device='cpu', jit=False)
+        model.float()
+    else:
+        model = build_clip_model(name)
     text_encoder = CLIPTextEncoder(model)
     image_encoder = CLIPImageEncoder(model)
     return text_encoder, image_encoder
@@ -173,14 +177,3 @@ def gather_features(text_features, image_features, lidar_features, local_loss=Fa
     all_lidar_features = _gather_one(lidar_features, gather_with_grad, world_size)
 
     return all_text_features, all_image_features, all_lidar_features
-
-def pc_backbone(pc_encoder, device):
-    if pc_encoder == "pointnet2":
-        # [B, C, N] -> [B, 1024]
-        pc_encoder = PointNet2Encoder().to(device)
-    # elif pc_encoder == "ptv3":
-    #     # [B, C, N] -> [B, 1024]
-    #     pc_encoder = PTv3Encoder().to(device)
-    else:
-        raise ValueError(f"Unknown lidar encoder: {pc_encoder}")
-    return pc_encoder

@@ -1,12 +1,9 @@
 import torch
 import numpy as np
-from nuscenes.utils.geometry_utils import view_points
-from pyquaternion import Quaternion
-from open3d import open3d as o3d
-from sklearn.neighbors import NearestNeighbors
 import math
 
 def segment_ground_o3d(points, dist_thresh=0.15, ransac_n=3, num_iterations=1000):
+    from open3d import open3d as o3d
     # Convert to numpy
     if isinstance(points, torch.Tensor):
         points = points.detach().cpu().numpy()
@@ -31,6 +28,8 @@ def segment_ground_o3d(points, dist_thresh=0.15, ransac_n=3, num_iterations=1000
     return ground_points, non_ground_points
 
 def lidar2camera_fov(nusc, points_lidar, token, camera_name):
+    from nuscenes.utils.geometry_utils import view_points
+    from pyquaternion import Quaternion
     # Get sample and sensors
     points_lidar = points_lidar[:, :3] # [N, 3]
     sample_record = nusc.get('sample', token)
@@ -87,6 +86,8 @@ def zero_pad(points, target_num = 1024):
         target_points = torch.cat([points, torch.zeros((target_num - points.shape[0], 3), device=points.device)], dim=0)
     return target_points
 
+zero_pad.pads_with_zeros = True
+
 def repeat_pad(points, target_num=1024):
     n = points.shape[0]
     if n >= target_num:
@@ -112,6 +113,7 @@ def knn_jitter(points, target_num = 1024):
 
 # Different upsampling methods
 def knn_upsample(points, upsample_factor=2, k=3):
+    from sklearn.neighbors import NearestNeighbors
     is_tensor = isinstance(points, torch.Tensor)
     if is_tensor:
         device = points.device
@@ -148,23 +150,29 @@ def jitter_upsample(points, upsample_factor=2, jitter_std=0.01):
     return all_points  # [N * upsample_factor, D]
 
 # Farthest Point Sampling
-def farthest_point_sampling(points, npoint):
+def farthest_point_sampling(points, npoint, random_start=False):
+    """Exact FPS for [N,C] or [B,N,C], with a deterministic center-based start."""
     if isinstance(points, np.ndarray):
         points = torch.from_numpy(points).float()
-
-    device = points.device
-    N, C = points.shape
-
-    centroids = torch.zeros(npoint, dtype=torch.long, device=device)
-    distance = torch.ones(N, device=device) * 1e10
-    farthest = torch.randint(0, N, (1,), dtype=torch.long, device=device)[0]
-
-    for i in range(npoint):
-        centroids[i] = farthest
-        centroid = points[farthest].view(1, C)  # [1, C]
-        dist = torch.sum((points - centroid) ** 2, dim=1)  # [N]
-        distance = torch.min(distance, dist)
-        farthest = torch.max(distance, dim=0)[1]
-
-    sampled_points = points[centroids]  # [npoint, C]
-    return sampled_points
+    single = points.ndim == 2
+    batch = points.unsqueeze(0) if single else points
+    if batch.ndim != 3 or not 0 < npoint <= batch.shape[1]:
+        raise ValueError('FPS requires [N,C] or [B,N,C] and 0 < npoint <= N')
+    size, count, channels = batch.shape
+    # Index selection is geometric; gather below preserves gradients to selected points.
+    with torch.no_grad():
+        xyz = batch.detach()
+        centroids = torch.empty(size, npoint, dtype=torch.long, device=batch.device)
+        distance = torch.full((size, count), 1e10, device=batch.device, dtype=batch.dtype)
+        batch_ids = torch.arange(size, device=batch.device)
+        if random_start:
+            farthest = torch.randint(count, (size,), device=batch.device)
+        else:
+            farthest = ((xyz - xyz.mean(1,keepdim=True)) ** 2).sum(-1).argmax(-1)
+        for index in range(npoint):
+            centroids[:, index] = farthest
+            center = xyz[batch_ids, farthest].unsqueeze(1)
+            distance = torch.minimum(distance, ((xyz-center) ** 2).sum(-1))
+            farthest = distance.argmax(-1)
+    sampled = batch.gather(1, centroids.unsqueeze(-1).expand(-1,-1,channels))
+    return sampled[0] if single else sampled

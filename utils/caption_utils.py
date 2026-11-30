@@ -54,7 +54,7 @@ def lidar2camera_fov(nusc, points_ego, token, camera_name):
     visible_points = points_ego[mask]
     return visible_points, mask
 
-def caption_generate(describe, prompt, system, image, processor, model):
+def caption_generate(describe, prompt, system, image, processor, model, *, disable_thinking=False):
     text = (
         f"{describe}\n"
         f"{prompt}"
@@ -74,13 +74,17 @@ def caption_generate(describe, prompt, system, image, processor, model):
         },
     ]
 
-    text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    template_options = {"enable_thinking": False} if disable_thinking else {}
+    text = processor.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True, **template_options)
     inputs = processor(text=[text], images=[image], return_tensors="pt")
     device = next(model.parameters()).device
     inputs = {k: v.to(device) if torch.is_tensor(v) else v for k, v in inputs.items()}
     with torch.no_grad():
         generate_ids = model.generate(**inputs, max_new_tokens=77)
 
+    if disable_thinking:
+        generate_ids = generate_ids[:, inputs["input_ids"].shape[1]:]
     caption = processor.batch_decode(
         generate_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False
     )[0]

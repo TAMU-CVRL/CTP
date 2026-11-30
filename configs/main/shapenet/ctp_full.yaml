@@ -1,0 +1,102 @@
+Name: shapenet_custom80_20_view0cap0_ctp_full_allpoints_b128_e50_s42
+seed: 42
+output_dir: ${CTP_RESULTS_ROOT}/shapenet_custom80_20_view0cap0_ctp_full_allpoints_b128_e50_s42
+Model:
+  clip_model: ViT-B/32
+  pretrained_clip: true
+  point_model: litept_s
+  pc_only: false
+  point_model_options:
+    grid_size: 0.05
+    pooling: mean
+    drop_path: 0.3
+    shuffle_orders: false
+  loss_fn: joint
+  objective_options:
+    scorer: cosine_sum
+    partial_weight: 1.0
+    mask_mode: full
+  initial_scale: 14.2857142857
+  max_logit_scale: 1000.0
+Dataset:
+  num_points: all
+  type: shapenet
+  coordinate_mode: source
+  asset_root: ${CTP_SHAPENET_ROOT}
+  train_data_path: ${CTP_PROTOCOL_ROOT}/shapenet_train_eval_80_20_s42/train.jsonl
+  val_data_path: ${CTP_PROTOCOL_ROOT}/shapenet_train_eval_80_20_s42/eval.jsonl
+Train:
+  global_batch_size: 128
+  epochs: 50
+  learning_rate: 0.0005
+  clip_learning_rate: 1.0e-05
+  weight_decay: 0.05
+  warmup_ratio: 0.1
+  num_workers: 4
+  amp_bf16: true
+  grad_clip: 1.0
+  log_every: 20
+  save_each_epoch: false
+Eval:
+  name: shapenet_custom80_20_s42
+  classes:
+  - airplane
+  - ashcan
+  - bag
+  - basket
+  - bathtub
+  - bed
+  - bench
+  - birdhouse
+  - bookshelf
+  - bottle
+  - bowl
+  - bus
+  - cabinet
+  - camera
+  - can
+  - cap
+  - car
+  - cellular telephone
+  - chair
+  - clock
+  - computer keyboard
+  - dishwasher
+  - display
+  - earphone
+  - faucet
+  - file
+  - guitar
+  - helmet
+  - jar
+  - knife
+  - lamp
+  - laptop
+  - loudspeaker
+  - mailbox
+  - microphone
+  - microwave
+  - motorcycle
+  - mug
+  - piano
+  - pillow
+  - pistol
+  - pot
+  - printer
+  - remote control
+  - rifle
+  - rocket
+  - skateboard
+  - sofa
+  - stove
+  - table
+  - telephone
+  - tower
+  - train
+  - vessel
+  - washer
+  seed: 42
+  batch_size: 32
+  fusion_weight: 0.5
+  class_prompt: This is a {}
+  class_text: {}

@@ -1,0 +1,2 @@
+# Install after base.txt; captions may also be generated in a separate environment.
+accelerate==1.13.0

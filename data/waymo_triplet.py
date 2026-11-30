@@ -6,6 +6,7 @@ import numpy as np
 from PIL import Image
 from pathlib import Path
 from torch.utils.data import Dataset
+from utils.point_batch import transform_lidar_with_mask
 
 class Triplet_Object_Waymo(Dataset):
     def __init__(self, jsonl_file, image_transform, sparse_to_dense_fn, prompt=""):
@@ -120,13 +121,14 @@ class Triplet_Object_Waymo(Dataset):
             # Direct coordinate lists in JSONL
             lidar_data = torch.tensor(item["lidar"], dtype=torch.float32)
             
-        lidar = self.sparse_to_dense_fn(lidar_data)
+        lidar, lidar_mask = transform_lidar_with_mask(lidar_data, self.sparse_to_dense_fn)
 
         return {
             "label": label,
             "caption": caption,
             "image": img,
-            "lidar": lidar
+            "lidar": lidar,
+            "lidar_mask": lidar_mask,
         }
 
     def __del__(self):

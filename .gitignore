@@ -20,6 +20,7 @@
 .vscode/
 .idea/
 .gitleaks.toml
+AGENTS.md
 
 # Ignore the folders and everything in it
 expired/
@@ -29,3 +30,9 @@ dataset/
 checkpoints/
 results/
 reserve/
+test/
+archived/
+demo/
+
+# Isolated GPU capacity-profiling environment
+.venv-profile/

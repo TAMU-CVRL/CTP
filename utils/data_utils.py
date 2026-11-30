@@ -5,11 +5,55 @@ from PIL import Image
 import numpy as np
 from pathlib import Path
 from nuscenes.utils.geometry_utils import view_points
+from utils.metadata_utils import write_metadata_json, write_training_jsonl
 
-def save_triplet_dataset_jsonl(dataset, save_jsonl_path, split, rel_image_dir, rel_lidar_dir, image_format='png', lidar_format='npy'):
-    # 1. Anchor the absolute path relative to where the JSONL is stored
+def _save_progress(progress_path, state):
+    temp_path = progress_path.with_name(progress_path.name + ".tmp")
+    with open(temp_path, "w", encoding="utf-8") as file:
+        json.dump(state, file, indent=2)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temp_path, progress_path)
+
+
+def save_triplet_dataset_jsonl(
+    dataset,
+    save_jsonl_path,
+    split,
+    rel_image_dir,
+    rel_lidar_dir,
+    image_format='png',
+    lidar_format='npy',
+    resume=False,
+    overwrite=False,
+    checkpoint_every=25,
+    run_config=None,
+    metadata_json_path=None,
+    metadata_header=None,
+    training_fields=("label", "image_path", "lidar_path"),
+    training_filters=None
+):
+    if resume and overwrite:
+        raise ValueError("resume and overwrite cannot both be enabled.")
+    if checkpoint_every <= 0:
+        raise ValueError("checkpoint_every must be positive.")
+
+    metadata_mode = metadata_json_path is not None
+
+    # 1. Anchor output paths relative to where the training JSONL is stored.
     jsonl_abs_path = Path(save_jsonl_path).resolve()
     base_root = jsonl_abs_path.parent
+    progress_path = jsonl_abs_path.with_suffix(".progress.json")
+    if metadata_mode:
+        metadata_abs_path = Path(metadata_json_path).resolve()
+        journal_path = jsonl_abs_path.with_suffix(".metadata.jsonl.part")
+        if metadata_abs_path.parent != base_root:
+            raise ValueError("Metadata JSON and training JSONL must share a directory.")
+        if metadata_header is None:
+            raise ValueError("metadata_header is required with metadata_json_path.")
+    else:
+        metadata_abs_path = None
+        journal_path = jsonl_abs_path
 
     # 2. Define Absolute Paths for Disk I/O
     abs_image_dir = base_root / rel_image_dir
@@ -22,15 +66,88 @@ def save_triplet_dataset_jsonl(dataset, save_jsonl_path, split, rel_image_dir, r
     print(f"[INFO] Saving images to: {abs_image_dir}")
     print(f"[INFO] Saving LiDAR to: {abs_lidar_dir}")
 
-    # Open JSONL with line buffering
-    with open(save_jsonl_path, "w", buffering=1) as f_out:
-        for idx in tqdm(range(len(dataset)), desc=f"Processing {split} triplets"):
-            triplets = dataset[idx].get('til_triplet', [])
-            if not triplets:
-                continue
+    expected_config = {
+        "dataset_length": len(dataset),
+        "split": split,
+        "image_format": image_format,
+        "lidar_format": lidar_format,
+        "rel_image_dir": str(rel_image_dir),
+        "rel_lidar_dir": str(rel_lidar_dir),
+        "metadata_json": metadata_abs_path.name if metadata_mode else None,
+        "training_fields": list(training_fields) if metadata_mode else None,
+        "training_filters": training_filters if metadata_mode else None,
+        "metadata_header": metadata_header if metadata_mode else None,
+        "run_config": run_config or {}
+    }
 
+    if resume and progress_path.exists():
+        with open(progress_path, "r", encoding="utf-8") as file:
+            state = json.load(file)
+        if state.get("config") != expected_config:
+            raise ValueError("Checkpoint configuration does not match this run.")
+        if state.get("completed", False):
+            required_outputs = [jsonl_abs_path]
+            if metadata_mode:
+                required_outputs.append(metadata_abs_path)
+            missing_outputs = [path for path in required_outputs if not path.exists()]
+            if missing_outputs:
+                raise FileNotFoundError(
+                    f"Checkpoint is complete but outputs are missing: {missing_outputs}"
+                )
+            if metadata_mode and journal_path.exists():
+                journal_path.unlink()
+            print(f"[INFO] Dataset is already complete: {jsonl_abs_path}")
+            return
+        if not journal_path.exists():
+            raise FileNotFoundError(
+                f"Checkpoint exists but journal is missing: {journal_path}"
+            )
+        jsonl_offset = state["jsonl_offset"]
+        if jsonl_offset > journal_path.stat().st_size:
+            raise ValueError("Checkpoint offset is beyond the end of the journal.")
+        with open(journal_path, "r+b") as file:
+            file.truncate(jsonl_offset)
+        start_index = state["next_frame_index"]
+        print(f"[INFO] Resuming from frame {start_index}/{len(dataset)}")
+    else:
+        output_paths = [jsonl_abs_path, progress_path]
+        if metadata_mode:
+            output_paths.extend([metadata_abs_path, journal_path])
+        existing_outputs = [path for path in output_paths if path.exists()]
+        if existing_outputs and not overwrite:
+            if resume:
+                raise FileNotFoundError(
+                    "Cannot resume because output files exist but the checkpoint "
+                    f"is missing: {existing_outputs}"
+                )
+            raise FileExistsError(
+                f"Output already exists. Use --resume or --overwrite: {jsonl_abs_path}"
+            )
+        if resume:
+            print("[INFO] No checkpoint found; starting a new run.")
+        with open(journal_path, "wb"):
+            pass
+        start_index = 0
+        state = {
+            "schema_version": 2 if metadata_mode else 1,
+            "config": expected_config,
+            "next_frame_index": 0,
+            "jsonl_offset": 0,
+            "completed": len(dataset) == 0 and not metadata_mode
+        }
+        _save_progress(progress_path, state)
+
+    with open(journal_path, "ab") as f_out:
+        indices = range(start_index, len(dataset))
+        for idx in tqdm(
+            indices,
+            total=len(dataset),
+            initial=start_index,
+            desc=f"Processing {split} triplets"
+        ):
+            triplets = dataset[idx].get('til_triplet', [])
             for i, triplet in enumerate(triplets):
-                label, img_pil, lidar, bbox = triplet
+                label, img_pil, lidar, bbox = triplet[:4]
 
                 # Common Filename Logic
                 filename_base = f"{split}_{idx}_{i}_{label}"
@@ -60,11 +177,55 @@ def save_triplet_dataset_jsonl(dataset, save_jsonl_path, split, rel_image_dir, r
                     "lidar_path": str(Path(rel_lidar_dir) / lidar_filename),
                     "bbox": bbox
                 }
-                
-                f_out.write(json.dumps(json_obj) + "\n")
-                # f_out.flush() # Not strictly necessary if buffering=1 is set
+                if len(triplet) >= 6:
+                    json_obj["camera_name"] = triplet[4]
+                    json_obj["bbox_2d"] = triplet[5]
+                if len(triplet) >= 7:
+                    json_obj.update(triplet[6])
 
-    print(f"[DONE] Triplets saved to {save_jsonl_path}")
+                line = (json.dumps(json_obj) + "\n").encode("utf-8")
+                f_out.write(line)
+
+            next_frame_index = idx + 1
+            should_checkpoint = (
+                next_frame_index % checkpoint_every == 0
+                or next_frame_index == len(dataset)
+            )
+            if should_checkpoint:
+                f_out.flush()
+                os.fsync(f_out.fileno())
+                state = {
+                    "schema_version": 2 if metadata_mode else 1,
+                    "config": expected_config,
+                    "next_frame_index": next_frame_index,
+                    "jsonl_offset": f_out.tell(),
+                    "completed": (
+                        next_frame_index == len(dataset) and not metadata_mode
+                    )
+                }
+                _save_progress(progress_path, state)
+
+    if metadata_mode:
+        write_metadata_json(journal_path, metadata_abs_path, metadata_header)
+        write_training_jsonl(
+            journal_path,
+            jsonl_abs_path,
+            training_fields,
+            filters=training_filters
+        )
+        state = {
+            "schema_version": 2,
+            "config": expected_config,
+            "next_frame_index": len(dataset),
+            "jsonl_offset": journal_path.stat().st_size,
+            "completed": True
+        }
+        _save_progress(progress_path, state)
+        journal_path.unlink()
+        print(f"[DONE] Metadata saved to {metadata_abs_path}")
+        print(f"[DONE] Training index saved to {jsonl_abs_path}")
+    else:
+        print(f"[DONE] Triplets saved to {save_jsonl_path}")
     
 # https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/nuscenes.py, render_annotation
 def crop_annotation_nusc(nusc, ann_token, sample_record, margin=5, min_ratio=0.8):

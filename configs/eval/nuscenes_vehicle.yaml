@@ -1,0 +1,23 @@
+# Classification only: create the merged manifest using prepare_vehicle.py first.
+# Retrieval must continue to use the main config's legacy10 instance pool.
+Dataset:
+  type: nuscenes
+  val_data_path: ${CTP_PROTOCOL_ROOT}/nuscenes_vehicle/eval.jsonl
+Eval:
+  name: nuscenes_vehicle
+  nuscenes_legacy10: false
+  filter_gt_to_classes: false
+  classes:
+    - vehicle
+    - pedestrian
+    - bicycle
+    - trailer
+    - construction
+    - motorcycle
+    - barrier
+    - trafficcone
+  class_prompt: This is a {}
+  class_text: {}
+  seed: 42
+  batch_size: 32
+  fusion_weight: 0.5

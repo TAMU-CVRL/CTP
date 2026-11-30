@@ -1,0 +1,20 @@
+Dataset:
+  type: waymo
+  asset_root: ${CTP_DATA_ROOT}/single/waymo_triplets
+  val_data_path: ${CTP_DATA_ROOT}/single/waymo_triplets/waymo_triplet_val.jsonl
+  coordinate_mode: center
+  num_points: all
+Eval:
+  seed: 42
+  batch_size: 32
+  nuscenes_legacy10: false
+  filter_gt_to_classes: false
+  class_text: {}
+  name: waymo_external
+  classes:
+  - Vehicle
+  - Pedestrian
+  - Sign
+  - Cyclist
+  class_prompt: This is a {}
+  fusion_weight: 0.5

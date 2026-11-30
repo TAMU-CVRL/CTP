@@ -17,9 +17,18 @@ import torch.nn.functional as F
 from utils.pc_utils import farthest_point_sampling
 
 class NuscenesData(Dataset):
-    def __init__(self, nusc, is_train, pre_frames, future_frames):
+    def __init__(self, nusc, is_train, pre_frames, future_frames,
+                 triplet_only=False, num_history_sweeps=0,
+                 keyframe_interval=0.0):
         self.nusc = nusc
         self.is_train = is_train # 0: train, 1: val, 2: test
+        self.triplet_only = triplet_only
+        if num_history_sweeps < 0:
+            raise ValueError("num_history_sweeps must be nonnegative.")
+        if keyframe_interval < 0:
+            raise ValueError("keyframe_interval must be nonnegative.")
+        self.num_history_sweeps = num_history_sweeps
+        self.keyframe_interval = keyframe_interval
 
         self.pre_frames = pre_frames + 1 # previous frames + current frame
         self.future_frames = future_frames
@@ -39,6 +48,29 @@ class NuscenesData(Dataset):
         return len(self.indices)
 
     def __getitem__(self, index):
+        cur_frame = self.indices[index][self.pre_frames - 1] # current frame
+        cur_sample = self.samples[cur_frame] # current sample
+
+        if self.triplet_only:
+            if self.num_history_sweeps > 0:
+                raw_lidar, lidar_metadata = self.get_fused_lidar_sweeps_ego(
+                    cur_sample,
+                    self.num_history_sweeps
+                )
+            else:
+                raw_lidar = self.get_lidar_ego_unpadded(cur_sample)
+                lidar_metadata = {
+                    'num_history_sweeps': 0,
+                    'num_sweeps_used': 1,
+                    'lidar_time_span_seconds': 0.0,
+                    'coordinate_frame': 'current_ego'
+                }
+            return {
+                'token': [cur_sample['token']],
+                'raw_lidar': raw_lidar.unsqueeze(0),
+                'lidar_metadata': lidar_metadata
+            }
+
         data = {}
         keys = ['token', 'raw_images', 'raw_lidar', 'future_waypoints', 
                 'cur_waypoint', 'pre_waypoints', 'velocity', 'accel', 
@@ -46,8 +78,6 @@ class NuscenesData(Dataset):
         for key in keys:
             data[key] = []
 
-        cur_frame = self.indices[index][self.pre_frames - 1] # current frame
-        cur_sample = self.samples[cur_frame] # current sample
         T_ego2w_cur = self.get_transform_w2ego(cur_sample, True) # current transform matrix, ego -> world
         data['token'].append(cur_sample['token'])
 
@@ -117,6 +147,19 @@ class NuscenesData(Dataset):
         # sort by scene, timestamp (only to make chronological viz easier)
         samples.sort(key=lambda x: (x['scene_token'], x['timestamp']))
 
+        if self.keyframe_interval > 0:
+            interval_us = self.keyframe_interval * 1e6
+            sampled = []
+            last_timestamp_by_scene = {}
+            for sample in samples:
+                scene_token = sample['scene_token']
+                last_timestamp = last_timestamp_by_scene.get(scene_token)
+                if (last_timestamp is None or
+                        sample['timestamp'] - last_timestamp >= interval_us):
+                    sampled.append(sample)
+                    last_timestamp_by_scene[scene_token] = sample['timestamp']
+            samples = sampled
+
         return samples
 
     # Get frames index in same scene
@@ -165,6 +208,19 @@ class NuscenesData(Dataset):
     
     def get_lidar(self, sample):
         target_num_points = self.max_lidar_points
+        lidar_ego = self.get_lidar_ego_unpadded(sample)
+
+        total_num_points = lidar_ego.size(0)
+        # Pad lidar to ensure consistent tensor dimensions
+        if total_num_points < target_num_points:
+            padding = (0, 0, 0, target_num_points - total_num_points)
+            padded_lidar = F.pad(lidar_ego, padding, value=0)
+        else:
+            padded_lidar = farthest_point_sampling(lidar_ego, target_num_points)
+        return padded_lidar # [max_N, 4]
+
+    def get_lidar_ego_unpadded(self, sample):
+        """Load every current-frame LiDAR point in the current ego frame."""
         lidar_token = self.nusc.get('sample_data', sample['data']['LIDAR_TOP'])
         cs_record = self.nusc.get('calibrated_sensor', lidar_token['calibrated_sensor_token'])
         lidar_path = self.nusc.get_sample_data_path(lidar_token['token'])
@@ -181,15 +237,85 @@ class NuscenesData(Dataset):
         points_ego = points_ego.T  # [N, 3]
 
         lidar_ego = torch.cat([points_ego, lidar[:, 3:4]], dim=1)  # [N, 4]
+        return lidar_ego
 
-        total_num_points = lidar_ego.size(0)
-        # Pad lidar to ensure consistent tensor dimensions
-        if total_num_points < target_num_points:
-            padding = (0, 0, 0, target_num_points - total_num_points)
-            padded_lidar = F.pad(lidar_ego, padding, value=0)
-        else:
-            padded_lidar = farthest_point_sampling(lidar_ego, target_num_points)
-        return padded_lidar # [max_N, 4]
+    def get_fused_lidar_sweeps_ego(self, sample, num_history_sweeps):
+        """Fuse the current LiDAR frame and history into current ego coordinates."""
+        ref_data = self.nusc.get('sample_data', sample['data']['LIDAR_TOP'])
+        ref_pose = self.nusc.get('ego_pose', ref_data['ego_pose_token'])
+        ref_rotation = torch.tensor(
+            Quaternion(ref_pose['rotation']).rotation_matrix,
+            dtype=torch.float32
+        )
+        ref_translation = torch.tensor(
+            ref_pose['translation'],
+            dtype=torch.float32
+        ).view(3, 1)
+
+        fused_sweeps = []
+        current_token = ref_data['token']
+        max_time_lag = 0.0
+
+        for _ in range(num_history_sweeps + 1):
+            if not current_token:
+                break
+
+            sweep_data = self.nusc.get('sample_data', current_token)
+            calibration = self.nusc.get(
+                'calibrated_sensor',
+                sweep_data['calibrated_sensor_token']
+            )
+            sweep_pose = self.nusc.get('ego_pose', sweep_data['ego_pose_token'])
+
+            lidar_path = self.nusc.get_sample_data_path(sweep_data['token'])
+            lidar = torch.tensor(
+                LidarPointCloud.from_file(lidar_path).points.T,
+                dtype=torch.float32
+            )
+
+            sensor_rotation = torch.tensor(
+                Quaternion(calibration['rotation']).rotation_matrix,
+                dtype=torch.float32
+            )
+            sensor_translation = torch.tensor(
+                calibration['translation'],
+                dtype=torch.float32
+            ).view(3, 1)
+            pose_rotation = torch.tensor(
+                Quaternion(sweep_pose['rotation']).rotation_matrix,
+                dtype=torch.float32
+            )
+            pose_translation = torch.tensor(
+                sweep_pose['translation'],
+                dtype=torch.float32
+            ).view(3, 1)
+
+            points_sweep_ego = sensor_rotation @ lidar[:, :3].T + sensor_translation
+            points_global = pose_rotation @ points_sweep_ego + pose_translation
+            points_current_ego = ref_rotation.T @ (points_global - ref_translation)
+
+            time_lag = (ref_data['timestamp'] - sweep_data['timestamp']) / 1e6
+            max_time_lag = max(max_time_lag, time_lag)
+            time_column = torch.full(
+                (lidar.shape[0], 1),
+                time_lag,
+                dtype=torch.float32
+            )
+            fused_sweeps.append(torch.cat([
+                points_current_ego.T,
+                lidar[:, 3:4],
+                time_column
+            ], dim=1))
+            current_token = sweep_data['prev']
+
+        fused_lidar = torch.cat(fused_sweeps, dim=0)
+        metadata = {
+            'num_history_sweeps': num_history_sweeps,
+            'num_sweeps_used': len(fused_sweeps),
+            'lidar_time_span_seconds': float(max_time_lag),
+            'coordinate_frame': 'current_ego'
+        }
+        return fused_lidar, metadata
     
     def get_transform_w2ego(self, sample, inverse = False):
         if 'data' in sample:

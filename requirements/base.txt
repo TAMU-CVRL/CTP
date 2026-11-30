@@ -1,0 +1,12 @@
+# Install the matching PyTorch/torchvision CUDA builds before this file.
+numpy==1.26.4
+Pillow==12.1.1
+PyYAML==6.0.3
+tqdm==4.67.1
+transformers==5.1.0
+nuscenes-devkit==1.2.0
+pyquaternion==0.9.9
+ftfy
+regex
+packaging
+git+https://github.com/openai/CLIP.git@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6

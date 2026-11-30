@@ -1,0 +1,8 @@
+# Tested local CUDA 12.6 / PyTorch 2.11.0 stack. See README.md (LitePT-S implementation).
+--find-links https://data.pyg.org/whl/torch-2.11.0+cu126.html
+spconv-cu126==2.3.8
+cumm-cu126==0.7.11
+torch-scatter==2.1.2+pt211cu126
+timm==1.0.26
+addict==2.4.0
+einops==0.8.2

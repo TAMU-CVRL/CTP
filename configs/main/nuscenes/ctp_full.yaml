@@ -1,0 +1,47 @@
+Name: nuscenes_ground01_ctp_full_allpoints_b128_e50_s42
+seed: 42
+output_dir: ${CTP_RESULTS_ROOT}/nuscenes_ground01_ctp_full_allpoints_b128_e50_s42
+Model:
+  clip_model: ViT-B/32
+  pretrained_clip: true
+  point_model: litept_s
+  pc_only: false
+  point_model_options:
+    grid_size: 0.05
+    pooling: mean
+    drop_path: 0.3
+    shuffle_orders: false
+  loss_fn: joint
+  objective_options:
+    scorer: cosine_sum
+    partial_weight: 1.0
+    mask_mode: full
+  initial_scale: 14.2857142857
+  max_logit_scale: 1000.0
+Dataset:
+  type: nuscenes
+  num_points: all
+  coordinate_mode: center
+  train_data_path: ${CTP_PROTOCOL_ROOT}/nuscenes_matched_ground01_train_eval/sweeps10/train.jsonl
+  val_data_path: ${CTP_PROTOCOL_ROOT}/nuscenes_matched_ground01_train_eval/sweeps10/eval.jsonl
+  asset_root: ${CTP_PROTOCOL_ROOT}/nuscenes_matched_ground01_train_eval/sweeps10
+Train:
+  global_batch_size: 128
+  epochs: 50
+  learning_rate: 0.0005
+  clip_learning_rate: 1.0e-05
+  weight_decay: 0.05
+  warmup_ratio: 0.1
+  num_workers: 4
+  amp_bf16: true
+  grad_clip: 1.0
+  log_every: 20
+  save_each_epoch: false
+Eval:
+  name: nuscenes_ground01_eval
+  nuscenes_legacy10: true
+  seed: 42
+  batch_size: 32
+  fusion_weight: 0.5
+  class_prompt: This is a {}
+  class_text: {}

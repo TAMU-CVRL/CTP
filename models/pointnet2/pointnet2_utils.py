@@ -36,10 +36,15 @@ def square_distance(src, dst):
     """
     B, N, _ = src.shape
     _, M, _ = dst.shape
-    dist = -2 * torch.matmul(src, dst.permute(0, 2, 1))
-    dist += torch.sum(src ** 2, -1).view(B, N, 1)
-    dist += torch.sum(dst ** 2, -1).view(B, 1, M)
-    return dist
+    # BF16 cancellation can exclude even the query point from its own radius
+    # group, leaving the out-of-range N sentinel as a gather index. Geometry
+    # stays FP32 while the feature convolutions can still use autocast.
+    with torch.autocast(device_type=src.device.type, enabled=False):
+        src, dst = src.float(), dst.float()
+        dist = -2 * torch.matmul(src, dst.permute(0, 2, 1))
+        dist += torch.sum(src ** 2, -1).view(B, N, 1)
+        dist += torch.sum(dst ** 2, -1).view(B, 1, M)
+    return dist.clamp_min(0)
 
 
 def index_points(points, idx):
@@ -99,14 +104,20 @@ def query_ball_point(radius, nsample, xyz, new_xyz):
     device = xyz.device
     B, N, C = xyz.shape
     _, S, _ = new_xyz.shape
-    group_idx = torch.arange(N, dtype=torch.long).to(device).view(1, 1, N).repeat([B, S, 1])
-    sqrdists = square_distance(new_xyz, xyz)
-    group_idx[sqrdists > radius ** 2] = N
-    group_idx = group_idx.sort(dim=-1)[0][:, :, :nsample]
-    group_first = group_idx[:, :, 0].view(B, S, 1).repeat([1, 1, nsample])
-    mask = group_idx == N
-    group_idx[mask] = group_first[mask]
-    return group_idx
+    # Bound temporary B*S*N index/sort buffers for dense clouds (e.g. B128/N8192).
+    # Queries are independent; chunking preserves the original index-order grouping.
+    chunks = []
+    for begin in range(0, S, 64):
+        queries = new_xyz[:, begin:begin + 64]
+        size = queries.shape[1]
+        group_idx = torch.arange(N, dtype=torch.long, device=device).view(1, 1, N).repeat(B, size, 1)
+        sqrdists = square_distance(queries, xyz)
+        group_idx[sqrdists > radius ** 2] = N
+        group_idx = group_idx.sort(dim=-1)[0][:, :, :nsample].contiguous()
+        group_first = group_idx[:, :, :1].expand_as(group_idx)
+        group_idx = torch.where(group_idx == N, group_first, group_idx)
+        chunks.append(group_idx)
+    return torch.cat(chunks, dim=1)
 
 
 def sample_and_group(npoint, radius, nsample, xyz, points, returnfps=False):

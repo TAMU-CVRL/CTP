@@ -6,6 +6,7 @@ from PIL import Image
 from pathlib import Path
 import torch
 from torch.utils.data import Dataset
+from utils.point_batch import transform_lidar_with_mask
 from nuscenes.utils.data_classes import Box
 from nuscenes.utils.geometry_utils import points_in_box
 from pyquaternion import Quaternion
@@ -13,9 +14,15 @@ from utils.img_utils import crop_annotation
 from utils.pc_utils import lidar2camera_fov, segment_ground_o3d, zero_pad, load_lidar_bin
 
 class Nuscenes_TripletDataset(Dataset):
-    def __init__(self, base_dataset):
+    def __init__(self, base_dataset, min_points=50, ground_clearance=0.1):
+        if min_points <= 0:
+            raise ValueError("min_points must be positive.")
+        if ground_clearance < 0:
+            raise ValueError("ground_clearance must be nonnegative.")
         self.base_dataset = base_dataset
         self.nusc = base_dataset.nusc
+        self.min_points = min_points
+        self.ground_clearance = ground_clearance
         
     def __len__(self):
         return len(self.base_dataset)  # Return the number of samples in the dataset
@@ -65,7 +72,7 @@ class Nuscenes_TripletDataset(Dataset):
             yaw = box.orientation.yaw_pitch_roll[0]
             bbox_inf = [*box.center.tolist(), *box.wlh.tolist(), float(yaw)]
             all_bboxes.append({
-                'sample_token': ann_record['token'],
+                'annotation_token': ann_record['token'],
                 'instance_token': ann_record['instance_token'],
                 'bbox': bbox_inf,
                 'category': ann_record['category_name']
@@ -73,21 +80,71 @@ class Nuscenes_TripletDataset(Dataset):
             
             # Extract points within the bounding box
             mask = points_in_box(box, pc_ego[:, :3].T)
-            points_in_instance = pc_ego[mask]
+            points_in_instance = pc_ego[mask, :3]
+            points_before_ground_filter = len(points_in_instance)
+            points_in_instance = self._filter_bbox_ground(
+                points_in_instance, box
+            )
 
             # 2. Check the number of points
-            if len(points_in_instance) < 5:
+            if len(points_in_instance) < self.min_points:
                 continue
             
             # Crop the image around the bounding box
-            cropped_image = crop_annotation(self.nusc, ann_token, sample_record, margin=5)
+            crop_result = crop_annotation(self.nusc, ann_token, sample_record, margin=5)
             # 3. Check the cropped image
-            if cropped_image is None:
+            if crop_result is None:
                 continue
-            
+            cropped_image, camera_name, bbox_2d = crop_result
+            sample_lidar_metadata = sample.get('lidar_metadata', {})
+            triplet_metadata = {
+                'sample_token': sample_record['token'],
+                'annotation_token': ann_record['token'],
+                'instance_token': ann_record['instance_token'],
+                'scene_token': sample_record['scene_token'],
+                'lidar_sample_data_token': lidar_token['token'],
+                'camera_sample_data_token': sample_record['data'][camera_name],
+                'timestamp': int(sample_record['timestamp']),
+                'category_name': ann_record['category_name'],
+                'visibility_token': visible,
+                'lidar_point_count': len(points_in_instance),
+                'bbox_lidar_point_count_before_ground_filter': (
+                    points_before_ground_filter
+                ),
+                'ground_filter': 'bbox_local_height',
+                'ground_clearance_meters': self.ground_clearance,
+                'num_sweeps_used': sample_lidar_metadata['num_sweeps_used'],
+                'lidar_time_span_seconds': sample_lidar_metadata[
+                    'lidar_time_span_seconds'
+                ]
+            }
+
             # Build JSON-serializable format
-            til_triplet.append((label, cropped_image, points_in_instance, bbox_inf))
+            til_triplet.append((
+                label,
+                cropped_image,
+                points_in_instance,
+                bbox_inf,
+                camera_name,
+                bbox_2d,
+                triplet_metadata
+            ))
         return til_triplet, all_bboxes
+
+    def _filter_bbox_ground(self, points, box):
+        if len(points) == 0 or self.ground_clearance == 0:
+            return points
+        center = torch.as_tensor(
+            box.center, dtype=points.dtype, device=points.device
+        )
+        rotation = torch.as_tensor(
+            box.orientation.rotation_matrix,
+            dtype=points.dtype,
+            device=points.device
+        )
+        local_points = (points - center) @ rotation
+        minimum_local_height = -box.wlh[2] / 2 + self.ground_clearance
+        return points[local_points[:, 2] >= minimum_local_height]
 
 class Triplet_Object_Nuscenes(Dataset):
     def __init__(self, jsonl_file, image_transform, sparse_to_dense_fn, prompt=""):
@@ -193,13 +250,14 @@ class Triplet_Object_Nuscenes(Dataset):
         else:
             lidar_data = torch.tensor(item["lidar"])
             
-        lidar = self.sparse_to_dense_fn(lidar_data)
+        lidar, lidar_mask = transform_lidar_with_mask(lidar_data, self.sparse_to_dense_fn)
 
         return {
             "label": label,
             "caption": caption,
             "image": img,
-            "lidar": lidar
+            "lidar": lidar,
+            "lidar_mask": lidar_mask,
         }
 
     def __del__(self):

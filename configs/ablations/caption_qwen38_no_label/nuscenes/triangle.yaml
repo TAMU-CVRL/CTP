@@ -1,0 +1,48 @@
+Dataset:
+  asset_root: ${CTP_PROTOCOL_ROOT}/nuscenes_matched_ground01_train_eval/sweeps10
+  coordinate_mode: center
+  num_points: all
+  train_data_path: ${CTP_PROTOCOL_ROOT}/nuscenes_ground01_sweeps10_caption_qwen38_27b_no_label_20261111/train.jsonl
+  type: nuscenes
+  val_data_path: ${CTP_PROTOCOL_ROOT}/nuscenes_ground01_sweeps10_caption_qwen38_27b_no_label_20261111/eval.jsonl
+Eval:
+  batch_size: 32
+  class_prompt: This is a {}
+  class_text: {}
+  fusion_weight: 0.5
+  name: nuscenes_ground01_eval
+  nuscenes_legacy10: true
+  seed: 42
+Model:
+  clip_model: ViT-B/32
+  initial_scale: 14.2857142857
+  loss_fn: joint
+  max_logit_scale: 1000.0
+  objective_options:
+    partial_weight: 1.0
+    mask_mode: full
+    scorer: triangle_area
+  pc_only: false
+  point_model: litept_s
+  point_model_options:
+    drop_path: 0.3
+    grid_size: 0.05
+    pooling: mean
+    shuffle_orders: false
+  pretrained_clip: true
+Name: nuscenes_finetune_qwen38_no_label_triangle_allpoints_b128_e50_s42
+Train:
+  amp_bf16: true
+  clip_learning_rate: 1.0e-05
+  epochs: 50
+  global_batch_size: 128
+  grad_clip: 1.0
+  learning_rate: 0.0005
+  log_every: 20
+  num_workers: 4
+  save_each_epoch: false
+  warmup_ratio: 0.1
+  weight_decay: 0.05
+  text_source: caption
+output_dir: ${CTP_RESULTS_ROOT}/initialization_ablation/nuscenes_finetune_qwen38_no_label_triangle_allpoints_b128_e50_s42
+seed: 42
